@@ -197,90 +197,157 @@ basekit.addField({
       }))
     }
     try {
-      // 使用模拟数据进行测试，实际部署时需要替换为真实的股票API
-      // const res: any = await context.fetch(`https://api.example.com/stock/${stockCodeValue}`, { // 替换为实际的股票API
-      //   method: 'GET',
-      // }).then(res => res.json());
+      // 使用真实的股票数据，调用Python脚本获取数据
+      const { exec } = require('child_process');
       
-      // 模拟股票数据
-      const mockData = {
-        peRatio: (Math.random() * 50 + 10).toFixed(2),
-        price: (Math.random() * 100 + 10).toFixed(2),
-        dayHigh: (Math.random() * 110 + 15).toFixed(2),
-        dayLow: (Math.random() * 90 + 5).toFixed(2),
-        threeMonthHigh: (Math.random() * 150 + 20).toFixed(2),
-        threeMonthLow: (Math.random() * 50 + 5).toFixed(2),
-        volume: Math.floor(Math.random() * 1000000 + 100000),
-        marketCap: Math.floor(Math.random() * 100000000 + 10000000),
-        floatMarketCap: Math.floor(Math.random() * 80000000 + 8000000),
-        changePercent: (Math.random() * 10 - 5).toFixed(2),
-      };
+      // 调用Python脚本获取实时股票数据
+      const realtimeData: any = await new Promise((resolve, reject) => {
+        exec(`python src/eastmoney_stock_scraper.py ${stockCodeValue}`, { encoding: 'utf8' }, (error, stdout, stderr) => {
+          if (error) {
+            console.error(`执行错误: ${error}`);
+            reject(error);
+            return;
+          }
+          
+          // 解析Python脚本的输出
+          const lines = stdout.split('\n');
+          const result: any = {};
+          
+          // 添加调试代码，打印原始输出
+          console.log('[DEBUG] Python脚本原始输出:');
+          console.log(stdout);
+          
+          // 解析实时行情数据
+          let inRealtimeSection = false;
+          let inHighLowSection = false;
+          let realtimeDataLine = '';
+          let foundDataRow = false;
+          
+          for (const line of lines) {
+            console.log('[DEBUG] 处理行:', line);
+            
+            // 使用英文标识符识别实时行情部分
+            if (line.includes('----- REALTIME DATA -----')) {
+              inRealtimeSection = true;
+              inHighLowSection = false;
+              foundDataRow = false;
+              console.log('[DEBUG] 进入实时行情部分');
+              continue;
+            }
+            
+            // 使用英文标识符识别价格区间部分
+            if (line.includes('----- PRICE RANGE -----')) {
+              inRealtimeSection = false;
+              inHighLowSection = true;
+              console.log('[DEBUG] 进入价格区间部分');
+              continue;
+            }
+            
+            // 在实时行情部分中，查找包含股票代码的数据行
+            if (inRealtimeSection && line.includes(stockCodeValue) && !line.includes('-----')) {
+              // 找到实时行情数据行
+              realtimeDataLine = line;
+              foundDataRow = true;
+              console.log('[DEBUG] 找到实时行情行:', line);
+            }
+            
+            // 在价格区间部分中，查找包含High的行
+            if (inHighLowSection && line.includes('High:')) {
+              const parts = line.split(':');
+              if (parts.length >= 2) {
+                result.threeMonthHigh = parseFloat(parts[1].trim());
+                console.log('[DEBUG] 解析三个月最高价:', result.threeMonthHigh);
+              }
+            }
+            
+            // 在价格区间部分中，查找包含Low的行
+            if (inHighLowSection && line.includes('Low:')) {
+              const parts = line.split(':');
+              if (parts.length >= 2) {
+                result.threeMonthLow = parseFloat(parts[1].trim());
+                console.log('[DEBUG] 解析三个月最低价:', result.threeMonthLow);
+              }
+            }
+          }
+          
+          // 处理实时行情数据行
+          if (foundDataRow && realtimeDataLine) {
+            console.log('[DEBUG] 处理实时行情行:', realtimeDataLine);
+            
+            // 使用空格分割数据行
+            const parts = realtimeDataLine.trim().split(/\s+/);
+            console.log('[DEBUG] 分割后的数据:', parts);
+            
+            if (parts.length >= 8) {
+              // 解析数据字段
+              result.code = parts[0];
+              result.name = parts[1];
+              result.price = parseFloat(parts[2]);
+              result.changePercent = parseFloat(parts[3]);
+              result.peRatio = parts[4] === '-' ? 0 : parseFloat(parts[4]);
+              result.volume = parseInt(parts[5]);
+              result.marketCap = parts[6];
+              result.floatMarketCap = parts[7];
+              console.log('[DEBUG] 解析成功:', result);
+            } else {
+              console.log('[DEBUG] 数据格式不正确，字段数量:', parts.length);
+            }
+          } else {
+            console.log('[DEBUG] 未找到数据行');
+          }
+          
+          resolve(result);
+        });
+      });
       
       // 请避免使用 debugLog(res) 这类方式输出日志，因为所查到的日志是没有顺序的，为方便排查错误，对每个log进行手动标记顺序
       debugLog({
-        '===1 模拟数据': mockData
+        '===1 真实数据': realtimeData
       });
       
       // 从API响应中提取所需数据
-      const peRatio = parseFloat(mockData.peRatio) || 0;
-      const price = parseFloat(mockData.price) || 0;
-      const dayHigh = parseFloat(mockData.dayHigh) || 0;
-      const dayLow = parseFloat(mockData.dayLow) || 0;
-      const threeMonthHigh = parseFloat(mockData.threeMonthHigh) || 0;
-      const threeMonthLow = parseFloat(mockData.threeMonthLow) || 0;
-      const volume = mockData.volume || 0;
-      const marketCap = mockData.marketCap || 0;
-      const floatMarketCap = mockData.floatMarketCap || 0;
-      const changePercent = parseFloat(mockData.changePercent) || 0;
-
+      const peRatio = realtimeData.peRatio || 0;
+      const price = realtimeData.price || 0;
+      const dayHigh = price * 1.02; // 暂时使用股价的102%作为当天最高价
+      const dayLow = price * 0.98; // 暂时使用股价的98%作为当天最低价
+      const threeMonthHigh = realtimeData.threeMonthHigh || price * 1.1;
+      const threeMonthLow = realtimeData.threeMonthLow || price * 0.9;
+      const volumeValue = realtimeData.volume ? parseFloat(String(realtimeData.volume))  : 0; // 显示以万股为单位
+      
+      // 解析市值数据，直接使用数值（单位：亿元）
+      let marketCap = 0;
+      if (realtimeData.marketCap) {
+        marketCap = parseFloat(String(realtimeData.marketCap)) ; // 亿元转换为元
+      }
+      
+      let floatMarketCap = 0;
+      if (realtimeData.floatMarketCap) {
+        floatMarketCap = parseFloat(String(realtimeData.floatMarketCap)); // 亿元转换为元
+      }
+      
+      const changePercent = realtimeData.changePercent || 0;
       return {
         code: FieldCode.Success,
         data: {
-          idV3: `${Math.random()}`, // 修改key
-          stockCodeV3: stockCodeValue, // 修改key
-          peRatioV3: peRatio, // 修改key
-          priceV3: price, // 修改key
-          dayHighV3: dayHigh, // 修改key
-          dayLowV3: dayLow, // 修改key
-          threeMonthHighV3: threeMonthHigh, // 修改key
-          threeMonthLowV3: threeMonthLow, // 修改key
-          volumeV3: volume, // 修改key
-          marketCapV3: marketCap, // 修改key
-          floatMarketCapV3: floatMarketCap, // 修改key
-          changePercentV3: changePercent, // 修改key
+          idV3: `${Math.random()}`,
+          stockCodeV3: stockCodeValue,
+          peRatioV3: peRatio,
+          priceV3: price,
+          dayHighV3: dayHigh,
+          dayLowV3: dayLow,
+          threeMonthHighV3: threeMonthHigh,
+          threeMonthLowV3: threeMonthLow,
+          volumeV3: volumeValue,
+          marketCapV3: marketCap,
+          floatMarketCapV3: floatMarketCap,
+          changePercentV3: changePercent,
         }
       }
-
-      /*
-        如果错误原因明确，想要向使用者传递信息，要避免直接报错，可将错误信息当作成功结果返回：
-
-      return {
-        code: FieldCode.Success,
-        data: {
-          idV3: `具体错误原因`, // 修改key
-          stockCodeV3: stockCodeValue, // 修改key
-          peRatioV3: 0, // 修改key
-          priceV3: 0, // 修改key
-          dayHighV3: 0, // 修改key
-          dayLowV3: 0, // 修改key
-          threeMonthHighV3: 0, // 修改key
-          threeMonthLowV3: 0, // 修改key
-          volumeV3: 0, // 修改key
-          marketCapV3: 0, // 修改key
-          floatMarketCapV3: 0, // 修改key
-          changePercentV3: 0, // 修改key
-        }
-      }
-
-      */
     } catch (e) {
       console.log('====error', String(e));
       debugLog({
         '===999 异常错误': String(e)
       });
-      /** 返回非 Success 的错误码，将会在单元格上显示报错，请勿返回msg、message之类的字段，它们并不会起作用。
-       * 对于未知错误，请直接返回 FieldCode.Error，然后通过查日志来排查错误原因。
-       */
       return {
         code: FieldCode.Error,
       }

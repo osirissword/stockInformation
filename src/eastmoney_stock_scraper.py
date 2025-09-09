@@ -2,27 +2,30 @@ import akshare as ak
 import pandas as pd
 import requests
 import re
+import ssl
 
 # 设置显示格式（方便查看数据）
 pd.set_option('display.max_columns', None)  # 显示所有列
 pd.set_option('display.width', 1000)        # 调整显示宽度
 
 def get_stock_realtime(stock):
-    """获取A股实时行情（腾讯API）"""
+    """获取A股实时行情（使用腾讯API）"""
     try:
-        # 构造腾讯API的URL
+        # 使用腾讯API获取实时数据
         market = "sh" if stock.startswith('6') else "sz"
         url = f"https://qt.gtimg.cn/q={market}{stock}"
         
-        # 发送请求
-        # 发送请求时添加headers模拟浏览器
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
         }
-        response = requests.get(url, headers=headers)
+        # 添加SSL配置
+        session = requests.Session()
+        session.verify = False  # 禁用SSL验证
+        session.mount('https://', requests.adapters.HTTPAdapter(max_retries=3))
+        
+        response = session.get(url, headers=headers, timeout=10)
         # 强制使用gbk编码，因为腾讯API返回的是gbk编码的中文
         response.encoding = 'gbk'
-        data = response.text
         data = response.text
         
         result = {}
@@ -36,30 +39,56 @@ def get_stock_realtime(stock):
         
         # 按~分割数据
         stock_info = match.group(1).split('~')
-        if len(stock_info) < 46:
+        
+        if len(stock_info) < 76:
             print(f"数据格式不完整，仅包含 {len(stock_info)} 个字段")
             return result
         
         # 提取股票名称 (索引1)
-        result['股票名称'] = stock_info[1]
+        result['name'] = stock_info[1]
         
         # 提取当日收盘价 (索引3)
-        result['当日收盘价'] = stock_info[3]
+        result['price'] = float(stock_info[3])
         
         # 提取涨跌幅 (索引32)
-        result['涨跌幅'] = stock_info[32]
+        result['change_percent'] = float(stock_info[32])
         
         # 提取市盈率 (索引39)
-        if stock_info[39]:
-            result['市盈率'] = stock_info[39]
+        if stock_info[39] and stock_info[39] != '':
+            result['pe_ratio'] = float(stock_info[39])
+        else:
+            result['pe_ratio'] = 0
         
-        # 提取总市值 (索引44，单位: 万元)
-        if stock_info[44]:
-            result['总市值'] = f"{float(stock_info[44])/10000:.2f} 亿"
+        # 提取成交量 (索引6，单位可能是手)
+        try:
+            if stock_info[6] and stock_info[6] != '':
+                # 索引6的值可能是成交量，单位是手
+                volume = float(stock_info[6])
+                # 将成交量从手转换为万股（1手=100股，1万股=10000股）
+                result['volume'] = volume / 100  # 转换为万股
+            else:
+                result['volume'] = 0
+        except ValueError as e:
+            print(f"成交量转换错误: {e}")
+            result['volume'] = 0
+
+        # 提取流通市值 (索引44)
+        try:
+            if stock_info[44] and stock_info[44] != '':
+                result['float_market_cap'] = float(stock_info[44])
+            else:
+                result['float_market_cap'] = 0.00
+        except ValueError:
+            result['float_market_cap'] = 0.00
         
-        # 提取流通市值 (索引45，单位: 万元)
-        if stock_info[45]:
-            result['流通市值'] = f"{float(stock_info[45])/10000:.2f} 亿"
+        # 提取总市值 (索引45)
+        try:
+            if stock_info[45] and stock_info[45] != '':
+                result['market_cap'] = float(stock_info[45])
+            else:
+                result['market_cap'] = 0.00
+        except ValueError:
+            result['market_cap'] = 0.00
         
         return result
     except Exception as e:
@@ -77,7 +106,12 @@ def get_stock_history(stock, start_date, end_date):
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
         }
         
-        response = requests.get(url, headers=headers)
+        # 添加SSL配置
+        session = requests.Session()
+        session.verify = False  # 禁用SSL验证
+        session.mount('https://', requests.adapters.HTTPAdapter(max_retries=3))
+        
+        response = session.get(url, headers=headers, timeout=10)
         response.encoding = 'utf-8'
         data = response.json()
         
@@ -135,10 +169,10 @@ def get_three_month_high_low(stock):
             lowest_price = history_data['low'].min()
             
             return {
-                '近三个月最高价': highest_price,
-                '近三个月最低价': lowest_price,
-                '数据起始日期': start_date,
-                '数据结束日期': end_date
+                'high': highest_price,
+                'low': lowest_price,
+                'start_date': start_date,
+                'end_date': end_date
             }
         else:
             print("无法获取历史数据来计算最高最低价")
@@ -150,6 +184,10 @@ def get_three_month_high_low(stock):
 if __name__ == "__main__":
     import sys
     
+    # 禁用SSL警告
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    
     # 检查是否提供了股票代码参数
     if len(sys.argv) < 2:
         print("使用方法: python eastmoney_stock_scraper.py <股票代码>")
@@ -160,26 +198,22 @@ if __name__ == "__main__":
     stock = sys.argv[1]  # 股票代码（不带市场后缀）
     
     # 1. 获取实时行情
-    print("----- 实时行情 -----")
+    print("----- REALTIME DATA -----")
     realtime_data = get_stock_realtime(stock)
     if realtime_data is not None and realtime_data:
-        # 将字典转换为DataFrame以便按列显示
+        # 创建DataFrame并格式化输出
         df = pd.DataFrame([realtime_data])
-        # 重命名列以匹配数据
-        df = df.rename(columns={'股票名称': '名称', '当日收盘价': '最新价'})
         # 添加代码列
-        df['代码'] = stock
+        df['code'] = stock
         # 选择需要显示的列
-        print(df[['代码', '名称', '最新价', '涨跌幅', '市盈率', '总市值']])
+        print(df[['code', 'name', 'price', 'change_percent', 'pe_ratio', 'volume', 'market_cap', 'float_market_cap']].to_string(index=False))
     
-    # 2. 获取历史数据（不显示，仅用于计算近三个月最高最低价）
-    # 注意：此数据在后台获取，但不显示在输出中
-    
-    # 3. 获取近三个月最高价和最低价
-    print("\n----- 近三个月价格区间 -----")
+    # 2. 获取近三个月最高价和最低价
+    print("\n----- PRICE RANGE -----")
     high_low_data = get_three_month_high_low(stock)
     if high_low_data is not None:
-        print(f"数据期间: {high_low_data['数据起始日期']} 至 {high_low_data['数据结束日期']}")
-        print(f"近三个月最高价: {high_low_data['近三个月最高价']:.2f}")
-        print(f"近三个月最低价: {high_low_data['近三个月最低价']:.2f}")
+        print(f"Start Date: {high_low_data['start_date']}")
+        print(f"End Date: {high_low_data['end_date']}")
+        print(f"High: {high_low_data['high']:.2f}")
+        print(f"Low: {high_low_data['low']:.2f}")
     
